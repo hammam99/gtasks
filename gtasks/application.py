@@ -22,7 +22,7 @@ from gtasks.views.shortcuts_dialog import create_shortcuts_dialog
 
 
 class GTasksApplication(Adw.Application):
-    VERSION = "0.1.0"
+    VERSION = "0.2.0"
     def __init__(self) -> None:
         super().__init__(
             application_id="io.github.rafatosta.gtasks",
