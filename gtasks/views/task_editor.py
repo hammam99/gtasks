@@ -1,6 +1,7 @@
 """Adaptive native editor for the task fields exposed by Google Tasks."""
 from datetime import date, timedelta
 from collections.abc import Callable
+import weakref
 
 import gi
 
@@ -20,7 +21,7 @@ def create_task_editor(
     toolbar = Adw.ToolbarView()
     header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
     cancel = Gtk.Button(label=_("Cancel"))
-    cancel.connect("clicked", lambda _button: dialog.close())
+    cancel.connect("clicked", lambda btn: (d := btn.get_ancestor(Adw.Dialog)) and d.close())
     header.pack_start(cancel)
     save = Gtk.Button(label=_("Save"))
     save.add_css_class("suggested-action")
@@ -63,21 +64,35 @@ def create_task_editor(
     date_button = Gtk.MenuButton(popover=popover, hexpand=True)
     date_button.set_sensitive(enabled.get_active())
 
+    calendar_ref = weakref.ref(calendar)
+    date_button_ref = weakref.ref(date_button)
+    enabled_ref = weakref.ref(enabled)
+
     def update_date(*_args):
-        date_button.set_label(calendar.get_date().format("%x"))
+        cal = calendar_ref()
+        btn = date_button_ref()
+        if cal is not None and btn is not None:
+            btn.set_label(cal.get_date().format("%x"))
 
     calendar.connect("day-selected", update_date)
     update_date()
-    enabled.connect("notify::active", lambda *_: date_button.set_sensitive(enabled.get_active()))
+    def toggle_date(switch, _param):
+        btn = date_button_ref()
+        if btn is not None:
+            btn.set_sensitive(switch.get_active())
+    enabled.connect("notify::active", toggle_date)
     dates = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     dates.set_margin_top(8)
     dates.append(date_button)
     for label, offset in ((_("Today"), 0), (_("Tomorrow"), 1)):
         button = Gtk.Button(label=label)
         def choose(_button, days=offset):
-            day = date.today() + timedelta(days=days)
-            calendar.select_day(GLib.DateTime.new_from_iso8601(day.isoformat() + "T12:00:00Z", None))
-            enabled.set_active(True)
+            cal = calendar_ref()
+            sw = enabled_ref()
+            if cal is not None and sw is not None:
+                day = date.today() + timedelta(days=days)
+                cal.select_day(GLib.DateTime.new_from_iso8601(day.isoformat() + "T12:00:00Z", None))
+                sw.set_active(True)
         button.connect("clicked", choose)
         dates.append(button)
     date_group.add(dates)
@@ -92,26 +107,52 @@ def create_task_editor(
     toolbar.set_content(scroll)
     dialog.set_child(toolbar)
 
+    dialog_ref = weakref.ref(dialog)
+    toolbar_ref = weakref.ref(toolbar)
+    title_ref = weakref.ref(title)
+    notes_ref = weakref.ref(notes)
+    save_ref = weakref.ref(save)
+    error_ref = weakref.ref(error_label)
+
     def validate(*_args):
-        save.set_sensitive(bool(title.get_text().strip()))
+        title_row = title_ref()
+        save_btn = save_ref()
+        if title_row is not None and save_btn is not None:
+            save_btn.set_sensitive(bool(title_row.get_text().strip()))
     title.connect("changed", validate)
     validate()
 
     def submit(_button):
-        buffer = notes.get_buffer()
+        dlg = dialog_ref()
+        tb = toolbar_ref()
+        title_row = title_ref()
+        notes_view = notes_ref()
+        cal = calendar_ref()
+        sw = enabled_ref()
+        if None in (dlg, tb, title_row, notes_view, cal, sw):
+            return
+        buffer = notes_view.get_buffer()
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
-        due = calendar.get_date().format("%Y-%m-%d") if enabled.get_active() else None
-        toolbar.set_sensitive(False)
-        dialog.set_can_close(False)
+        due = cal.get_date().format("%Y-%m-%d") if sw.get_active() else None
+        tb.set_sensitive(False)
+        dlg.set_can_close(False)
         def succeeded(_result):
-            dialog.set_can_close(True)
-            dialog.close()
+            target_dlg = dialog_ref()
+            if target_dlg is not None:
+                target_dlg.set_can_close(True)
+                target_dlg.close()
         def failed(error):
-            dialog.set_can_close(True)
-            toolbar.set_sensitive(True)
-            error_label.set_label(str(error) if isinstance(error, (ValueError, RuntimeError))
-                                  else _("The task could not be saved. Try again."))
-            error_label.set_visible(True)
-        on_save(title.get_text(), None if task.assigned else text, due, succeeded, failed)
+            target_dlg = dialog_ref()
+            target_tb = toolbar_ref()
+            target_err = error_ref()
+            if target_dlg is not None:
+                target_dlg.set_can_close(True)
+            if target_tb is not None:
+                target_tb.set_sensitive(True)
+            if target_err is not None:
+                target_err.set_label(str(error) if isinstance(error, (ValueError, RuntimeError))
+                                     else _("The task could not be saved. Try again."))
+                target_err.set_visible(True)
+        on_save(title_row.get_text(), None if task.assigned else text, due, succeeded, failed)
     save.connect("clicked", submit)
     return dialog
